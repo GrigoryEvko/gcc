@@ -113,6 +113,10 @@ struct callback_info
 static struct callback_info *plugin_callbacks_init[PLUGIN_EVENT_FIRST_DYNAMIC];
 static struct callback_info **plugin_callbacks = plugin_callbacks_init;
 
+/* The slots of the direct events, see plugin.h.  */
+plugin_direct_slot<plugin_name_use_func> plugin_name_use_slot;
+plugin_direct_slot<plugin_member_access_func> plugin_member_access_slot;
+
 /* For invoke_plugin_callbacks(), see plugin.h.  */
 bool flag_plugin_added = false;
 
@@ -439,6 +443,79 @@ get_named_event_id (const char *name, enum insert_option insert)
   return event_last++;
 }
 
+/* Return the callback of the direct event, of type F, that a plugin
+   registered as FUNC.  */
+
+template<typename F>
+static inline F
+direct_callback (plugin_callback_func func)
+{
+  return (F) (void (*) (void)) func;
+}
+
+/* Call each callback of PLUGIN_NAME_USE.  The slot of the event holds this
+   function when more than one callback reads the event.  */
+
+static void
+name_use_fan_out (tree decl, location_t location, void *)
+{
+  for (callback_info *callback = plugin_callbacks[PLUGIN_NAME_USE]; callback;
+       callback = callback->next)
+    direct_callback<plugin_name_use_func> (callback->func)
+      (decl, location, callback->user_data);
+}
+
+/* Call each callback of PLUGIN_MEMBER_ACCESS.  The slot of the event holds
+   this function when more than one callback reads the event.  */
+
+static void
+member_access_fan_out (tree member, tree object_type, location_t location,
+		       bool splice_p, void *)
+{
+  for (callback_info *callback = plugin_callbacks[PLUGIN_MEMBER_ACCESS];
+       callback; callback = callback->next)
+    direct_callback<plugin_member_access_func> (callback->func)
+      (member, object_type, location, splice_p, callback->user_data);
+}
+
+/* Make SLOT, the slot of the direct event EVENT, agree with the list of
+   the callbacks of EVENT.  FAN_OUT calls each callback in the list.  */
+
+template<typename F>
+static void
+update_direct_slot (plugin_direct_slot<F> &slot, int event, F fan_out)
+{
+  callback_info *list = plugin_callbacks[event];
+  if (list == NULL)
+    {
+      slot.callback = NULL;
+      slot.user_data = NULL;
+    }
+  else if (list->next == NULL)
+    {
+      slot.callback = direct_callback<F> (list->func);
+      slot.user_data = list->user_data;
+    }
+  else
+    {
+      slot.callback = fan_out;
+      slot.user_data = NULL;
+    }
+}
+
+/* Make the slot of EVENT agree with its list, if EVENT is a direct
+   event.  */
+
+static void
+update_direct_slots (int event)
+{
+  if (event == PLUGIN_NAME_USE)
+    update_direct_slot (plugin_name_use_slot, event, name_use_fan_out);
+  else if (event == PLUGIN_MEMBER_ACCESS)
+    update_direct_slot (plugin_member_access_slot, event,
+			member_access_fan_out);
+}
+
 /* Called from the plugin's initialization code. Register a single callback.
    This function can be called multiple times.
 
@@ -499,6 +576,12 @@ register_callback (const char *plugin_name,
       case PLUGIN_EARLY_GIMPLE_PASSES_END:
       case PLUGIN_NEW_PASS:
       case PLUGIN_INCLUDE_FILE:
+      case PLUGIN_EXPLICIT_INSTANTIATION:
+      case PLUGIN_SIZEOF_OR_ALIGNOF:
+      case PLUGIN_NAME_USE:
+      case PLUGIN_USING_FORM:
+      case PLUGIN_MEMBER_ACCESS:
+      case PLUGIN_REFLECTION:
         {
           struct callback_info *new_callback;
           if (!callback)
@@ -513,6 +596,7 @@ register_callback (const char *plugin_name,
           new_callback->user_data = user_data;
           new_callback->next = plugin_callbacks[event];
           plugin_callbacks[event] = new_callback;
+	  update_direct_slots (event);
         }
         break;
     }
@@ -534,6 +618,7 @@ unregister_callback (const char *plugin_name, int event)
     if (strcmp (callback->plugin_name, plugin_name) == 0)
       {
 	*cbp = callback->next;
+	update_direct_slots (event);
 	return PLUGEVT_SUCCESS;
       }
   return PLUGEVT_NO_CALLBACK;
@@ -546,6 +631,16 @@ int
 invoke_plugin_callbacks_full (int event, void *gcc_data)
 {
   int retval = PLUGEVT_SUCCESS;
+
+  /* An event with no callback does no work, so it does not start the
+     timer of the plugins.  This keeps a frequent event cheap when a
+     plugin is loaded that does not read it.  */
+  if (event >= 0
+      && event < event_last
+      && event != PLUGIN_PASS_MANAGER_SETUP
+      && event != PLUGIN_REGISTER_GGC_ROOTS
+      && plugin_callbacks[event] == NULL)
+    return PLUGEVT_NO_CALLBACK;
 
   timevar_push (TV_PLUGIN_RUN);
 
@@ -579,6 +674,10 @@ invoke_plugin_callbacks_full (int event, void *gcc_data)
       case PLUGIN_EARLY_GIMPLE_PASSES_END:
       case PLUGIN_NEW_PASS:
       case PLUGIN_INCLUDE_FILE:
+      case PLUGIN_EXPLICIT_INSTANTIATION:
+      case PLUGIN_SIZEOF_OR_ALIGNOF:
+      case PLUGIN_USING_FORM:
+      case PLUGIN_REFLECTION:
         {
           /* Iterate over every callback registered with this event and
              call it.  */
@@ -591,6 +690,10 @@ invoke_plugin_callbacks_full (int event, void *gcc_data)
         }
         break;
 
+      /* The front end calls the callbacks of a direct event through the
+	 slot of the event.  */
+      case PLUGIN_NAME_USE:
+      case PLUGIN_MEMBER_ACCESS:
       case PLUGIN_PASS_MANAGER_SETUP:
       case PLUGIN_REGISTER_GGC_ROOTS:
         gcc_assert (false);

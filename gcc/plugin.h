@@ -197,6 +197,51 @@ invoke_plugin_callbacks (int event ATTRIBUTE_UNUSED,
   return PLUGEVT_NO_CALLBACK;
 }
 
+/* The direct events, PLUGIN_NAME_USE and PLUGIN_MEMBER_ACCESS.  They occur
+   too often for invoke_plugin_callbacks, so the C++ front end calls their
+   callbacks itself, with the facts of the event as arguments and with no
+   timer.  A plugin registers such a callback with register_callback, cast
+   to plugin_callback_func.  */
+
+/* The type of a callback of PLUGIN_NAME_USE.  DECL is the declaration that
+   a name resolves to, or the OVERLOAD or BASELINK of a set of overloaded
+   functions.  LOCATION is the location of the name.  For a qualified name,
+   it is the location of its last name, or a range from its first name to
+   its last name.  */
+
+typedef void (*plugin_name_use_func) (tree decl, location_t location,
+				      void *user_data);
+
+/* The type of a callback of PLUGIN_MEMBER_ACCESS.  MEMBER is the member
+   that a class member access designates: a FIELD_DECL, a VAR_DECL, the
+   BASELINK of a set of member functions, or a TEMPLATE_ID_EXPR for a
+   member template.  OBJECT_TYPE is the class type of the object.  LOCATION
+   is input_location when the front end resolves the member, at parse time
+   the last token of the member name.  SPLICE_P is true when a splice
+   designates the member: OBJECT.[:R:].  */
+
+typedef void (*plugin_member_access_func) (tree member, tree object_type,
+					   location_t location, bool splice_p,
+					   void *user_data);
+
+/* The slot of a direct event: the function that the front end calls, and
+   the user data that it gives to that function.  When one callback reads
+   the event, the slot holds that callback.  When more than one callback
+   reads the event, the slot holds a function of GCC that calls each
+   callback in the list of the event.  When no callback reads the event,
+   the function is null.  register_callback and unregister_callback keep
+   the slot in agreement with the list.  */
+
+template<typename F>
+struct plugin_direct_slot
+{
+  F callback;
+  void *user_data;
+};
+
+extern plugin_direct_slot<plugin_name_use_func> plugin_name_use_slot;
+extern plugin_direct_slot<plugin_member_access_func> plugin_member_access_slot;
+
 /* In attribs.cc.  */
 
 extern void register_attribute (const struct attribute_spec *attr);

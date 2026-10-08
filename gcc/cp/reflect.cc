@@ -31,6 +31,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "c-family/c-pragma.h" // for parse_in
 #include "gimplify.h" // for unshare_expr
 #include "metafns.h"
+#include "plugin.h"
 
 static tree eval_is_function_type (tree);
 static tree eval_is_object_type (location_t, const constexpr_ctx *, tree,
@@ -8797,6 +8798,8 @@ splice (tree refl)
     return error_mark_node;
 
   refl = REFLECT_EXPR_HANDLE (refl);
+  plugin_reflection_data data = { PLUGIN_SPLICE, refl, input_location };
+  invoke_plugin_callbacks (PLUGIN_REFLECTION, &data);
   /* Function templates are wrapped in OVERLOAD from name lookup
      and a lot of places assume that.  Furthermore, if reflection comes
      from ^^fntmpl, it is wrapped with OVERLOAD already, only when

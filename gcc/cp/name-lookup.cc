@@ -6898,13 +6898,14 @@ pop_decl_namespace (void)
   decl_namespace_list->pop ();
 }
 
-/* Process a namespace-alias declaration.  */
+/* Process a namespace-alias declaration.  Return the NAMESPACE_DECL of the
+   alias, or NULL_TREE after an error.  */
 
-void
+tree
 do_namespace_alias (location_t loc, tree alias, tree name_space)
 {
   if (name_space == error_mark_node)
-    return;
+    return NULL_TREE;
 
   if (TREE_CODE (name_space) == NAMESPACE_DECL)
     name_space = ORIGINAL_NAMESPACE (name_space);
@@ -6921,7 +6922,7 @@ do_namespace_alias (location_t loc, tree alias, tree name_space)
   alias = pushdecl (alias);
 
   if (!DECL_P (alias) || !DECL_NAMESPACE_ALIAS (alias))
-    return;
+    return NULL_TREE;
 
   set_originating_module (alias);
   check_module_decl_linkage (alias);
@@ -6929,6 +6930,7 @@ do_namespace_alias (location_t loc, tree alias, tree name_space)
   /* Emit debug info for namespace alias.  */
   if (!building_stmt_list_p ())
     (*debug_hooks->early_global_decl) (alias);
+  return alias;
 }
 
 /* Like pushdecl, only it places DECL in the current namespace,
@@ -6996,21 +6998,22 @@ push_using_decl_bindings (tree name, tree value)
 
 /* Process a using declaration in non-class scope.  TYPENAME_P is true if
    the using decl had the typename keyword; this is important to record for
-   a block-scope using declaration with a dependent scope (using a splice).  */
+   a block-scope using declaration with a dependent scope (using a splice).
+   Return its USING_DECL, or NULL_TREE after an error.  */
 
-void
+tree
 finish_nonmember_using_decl (tree scope, tree name, bool typename_p/*=false*/)
 {
   gcc_checking_assert (current_binding_level->kind != sk_class);
 
   if (scope == error_mark_node || name == error_mark_node)
-    return;
+    return NULL_TREE;
 
   name_lookup lookup (name);
 
   tree using_decl = lookup_using_decl (scope, lookup);
   if (!using_decl)
-    return;
+    return NULL_TREE;
 
   if (typename_p)
     USING_DECL_TYPENAME_P (using_decl) = true;
@@ -7119,6 +7122,7 @@ finish_nonmember_using_decl (tree scope, tree name, bool typename_p/*=false*/)
 	lookup.value = using_decl;
       push_using_decl_bindings (&lookup, name, NULL_TREE);
     }
+  return using_decl;
 }
 
 /* Return the declarations that are members of the namespace NS.  */

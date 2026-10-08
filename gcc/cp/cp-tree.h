@@ -8153,6 +8153,99 @@ extern tree attr_chainon (tree, tree);
 extern tree maybe_add_dummy_lambda_op (tree);
 extern void remove_dummy_lambda_op (tree, tree);
 
+/* The data of the plugin event PLUGIN_EXPLICIT_INSTANTIATION.  The parser
+   invokes the event one time for each explicit instantiation directive that
+   it parses with no error, after it does the instantiation.  */
+
+struct plugin_explicit_instantiation_data
+{
+  /* The type that the directive instantiates, or the declaration of the
+     function or variable that it instantiates.  */
+  tree entity;
+  /* The location of the first token of the directive: the "template"
+     keyword, or the storage class or function specifier before it.  */
+  location_t location;
+  /* True for an explicit instantiation declaration: "extern template".  */
+  bool extern_p;
+};
+
+/* The data of the plugin event PLUGIN_SIZEOF_OR_ALIGNOF.  The parser invokes
+   the event for each sizeof or alignof expression that it parses with no
+   error, also in a template, before the operand is folded to a constant.
+   The parser can read one expression more than one time when it parses
+   tentatively, so a plugin can see one operator more than one time.  */
+
+struct plugin_sizeof_or_alignof_data
+{
+  /* The operand as the parser read it: a type, or an expression.  */
+  tree operand;
+  /* The location of the expression, from the keyword to the end of the
+     operand.  */
+  location_t location;
+  /* SIZEOF_EXPR or ALIGNOF_EXPR.  */
+  enum tree_code code;
+};
+
+/* The kinds of a form of the plugin event PLUGIN_USING_FORM.  */
+
+enum plugin_using_form_kind
+{
+  PLUGIN_USING_DECLARATION,
+  PLUGIN_USING_DIRECTIVE,
+  PLUGIN_NAMESPACE_ALIAS,
+  PLUGIN_ALIAS_DECLARATION
+};
+
+/* The data of the plugin event PLUGIN_USING_FORM.  The parser invokes the
+   event for each using-declaration, using-directive, namespace alias and
+   alias declaration that it parses with no error, at each scope.  A
+   using-declaration with a list of names gives one event for each name.  */
+
+struct plugin_using_form_data
+{
+  enum plugin_using_form_kind kind;
+  /* What the form declares: the USING_DECL of a using-declaration, the
+     NAMESPACE_DECL of a namespace alias, the TYPE_DECL of an alias
+     declaration, or NULL_TREE for a using-directive.  */
+  tree decl;
+  /* What the form names: the declarations that a using-declaration names,
+     the namespace that a using-directive nominates or that a namespace alias
+     names, or the type that an alias declaration names.  */
+  tree target;
+  /* The location of the name that the form names or declares.  */
+  location_t location;
+};
+
+/* The kinds of the plugin event PLUGIN_REFLECTION.  */
+
+enum plugin_reflection_kind
+{
+  /* A reflect-expression: ^^X.  */
+  PLUGIN_REFLECT_OPERATOR,
+  /* A splice-specifier: [:R:].  */
+  PLUGIN_SPLICE
+};
+
+/* The data of the plugin event PLUGIN_REFLECTION.  The parser invokes the
+   event for each reflect-expression that it parses with no error.  The
+   front end invokes it each time that it resolves a splice-specifier, at
+   parse time, or at the instantiation of a template when the splice is
+   dependent.  The parser can read one expression more than one time when it
+   parses tentatively, so a plugin can see one reflection more than one
+   time.  */
+
+struct plugin_reflection_data
+{
+  enum plugin_reflection_kind kind;
+  /* The entity that the reflection represents, or that the splice
+     designates: a declaration, a type, a namespace, or a TREE_BINFO of a
+     direct base.  */
+  tree entity;
+  /* The location of the operand of the reflect-expression, or
+     input_location when the front end resolves the splice.  */
+  location_t location;
+};
+
 /* in pt.cc */
 extern tree canonical_type_parameter		(tree);
 extern void push_access_scope			(tree);

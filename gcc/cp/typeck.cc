@@ -40,6 +40,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "attribs.h"
 #include "asan.h"
 #include "gimplify.h"
+#include "plugin.h"
 
 static tree cp_build_addr_expr_strict (tree, tsubst_flags_t);
 static tree cp_build_function_call (tree, tree, tsubst_flags_t);
@@ -3783,6 +3784,13 @@ finish_class_member_access_expr (cp_expr object, tree name, bool template_p,
 	    }
 	}
     }
+
+  /* The plugin event PLUGIN_MEMBER_ACCESS.  */
+  if (UNLIKELY (plugin_member_access_slot.callback != NULL)
+      && member != error_mark_node)
+    plugin_member_access_slot.callback (member, object_type, input_location,
+					splice_p,
+					plugin_member_access_slot.user_data);
 
   if (TREE_UNAVAILABLE (member))
     error_unavailable_use (member, NULL_TREE);

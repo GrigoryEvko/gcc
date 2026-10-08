@@ -99,6 +99,42 @@ DEFEVENT (PLUGIN_NEW_PASS)
    as a const char* pointer.  */
 DEFEVENT (PLUGIN_INCLUDE_FILE)
 
+/* Called by the C++ front end after it parses an explicit instantiation
+   directive.  The event data is a pointer to a struct
+   plugin_explicit_instantiation_data, declared in cp/cp-tree.h.  */
+DEFEVENT (PLUGIN_EXPLICIT_INSTANTIATION)
+
+/* Called by the C++ front end after it parses a sizeof or an alignof
+   expression, before the operand is folded to a constant.  The event data
+   is a pointer to a struct plugin_sizeof_or_alignof_data, declared in
+   cp/cp-tree.h.  */
+DEFEVENT (PLUGIN_SIZEOF_OR_ALIGNOF)
+
+/* Called by the C++ front end after its parser resolves a name to a
+   declaration, before any constant folding.  This is a direct event: the
+   front end calls a callback of type plugin_name_use_func, declared in
+   plugin.h, with the declaration and the location of the name.  */
+DEFEVENT (PLUGIN_NAME_USE)
+
+/* Called by the C++ front end after it parses a using-declaration, a
+   using-directive, a namespace alias or an alias declaration.  The event
+   data is a pointer to a struct plugin_using_form_data, declared in
+   cp/cp-tree.h.  */
+DEFEVENT (PLUGIN_USING_FORM)
+
+/* Called by the C++ front end when it resolves the member of a class
+   member access expression, at parse time and at the instantiation of a
+   template.  This is a direct event: the front end calls a callback of
+   type plugin_member_access_func, declared in plugin.h, with the member,
+   the type of the object, the location and the splice flag.  */
+DEFEVENT (PLUGIN_MEMBER_ACCESS)
+
+/* Called by the C++ front end after it parses a reflect-expression, and
+   when it resolves a splice-specifier, at parse time and at the
+   instantiation of a template.  The event data is a pointer to a struct
+   plugin_reflection_data, declared in cp/cp-tree.h.  */
+DEFEVENT (PLUGIN_REFLECTION)
+
 /* When adding a new hard-coded plugin event, don't forget to edit in
    file plugin.cc the functions register_callback and
    invoke_plugin_callbacks_full accordingly!  */

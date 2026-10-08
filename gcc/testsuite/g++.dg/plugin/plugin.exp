@@ -94,6 +94,19 @@ set plugin_test_list [list \
 	  std-module-exports-c++23.C \
 	  std-module-exports-c++26.C } \
     { comment_plugin.cc comments-1.C } \
+    { explicit_instantiation_plugin.cc \
+	  explicit-instantiation-plugin-test.C } \
+    { sizeof_plugin.cc sizeof-plugin-test.C } \
+    { name_use_plugin.cc name-use-plugin-test.C } \
+    { using_form_plugin.cc using-form-plugin-test.C } \
+    { member_access_plugin.cc member-access-plugin-test.C } \
+    { reflection_plugin.cc reflection-plugin-test.C } \
+    { direct_event_plugin.cc \
+	  direct-event-plugin-test-1.C \
+	  direct-event-plugin-test-2.C \
+	  direct-event-plugin-test-3.C \
+	  direct-event-plugin-test-4.C \
+	  direct-event-plugin-test-5.C } \
 ]
 
 foreach file [find $PLUGIN_DEFAULT_REPO *.gcm] {
