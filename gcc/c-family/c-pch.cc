@@ -344,6 +344,9 @@ c_common_read_pch (cpp_reader *pfile, const char *name,
 
   gt_pch_restore (f);
   cpp_set_line_map (pfile, line_table);
+  /* The diagnostic sinks hold the line maps that they were created
+     with, and gt_pch_restore has replaced them.  */
+  global_dc->set_line_maps (line_table);
   rebuild_location_adhoc_htab (line_table);
   line_table->trace_includes = saved_trace_includes;
 

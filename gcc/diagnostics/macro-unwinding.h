@@ -23,12 +23,18 @@ along with GCC; see the file COPYING3.  If not see
 namespace diagnostics {
 
 struct diagnostic_info;
+class context_lines;
 
 extern void virt_loc_aware_text_finalizer (text_sink &,
 					   const diagnostic_info *);
 
 extern void maybe_unwind_expanded_macro_loc (text_sink &,
 					     location_t where);
+
+extern void collect_expanded_macro_context (const context &,
+					    location_t where,
+					    pretty_printer &pp,
+					    context_lines &lines);
 
 } // namespace diagnostics
 

@@ -3128,14 +3128,20 @@ pop_cx_call_context (void)
   call_stack.pop ();
 }
 
+/* Return the constexpr calls of the current evaluation, or an empty vector
+   when no call changed after the last error context.  When UPDATE_STATE is
+   true, record that the caller printed the context, so the next call gives
+   an empty vector until the calls change.  */
+
 vec<tree>
-cx_error_context (void)
+cx_error_context (bool update_state)
 {
   vec<tree> r = vNULL;
   if (call_stack_tick != last_cx_error_tick
       && !call_stack.is_empty ())
     r = call_stack;
-  last_cx_error_tick = call_stack_tick;
+  if (update_state)
+    last_cx_error_tick = call_stack_tick;
   return r;
 }
 

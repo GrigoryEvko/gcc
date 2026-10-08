@@ -40,6 +40,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "attribs.h"
 #include "pretty-print-format-impl.h"
 #include "diagnostics/text-sink.h"
+#include "diagnostics/macro-unwinding.h"
 
 #define pp_separate_with_comma(PP) pp_cxx_separate_with (PP, ',')
 #define pp_separate_with_semicolon(PP) pp_cxx_separate_with (PP, ';')
@@ -97,16 +98,102 @@ static void dump_scope (cxx_pretty_printer *, tree, int);
 static void dump_template_parms (cxx_pretty_printer *, tree, int, int);
 static int get_non_default_template_args_count (tree, int);
 static const char *function_category (tree);
-static void maybe_print_constexpr_context (diagnostics::text_sink &);
-static void maybe_print_instantiation_context (diagnostics::text_sink &);
-static void print_instantiation_full_context (diagnostics::text_sink &);
-static void print_instantiation_partial_context (diagnostics::text_sink &,
+
+/* Where the C++ context of a diagnostic goes: the function, the template
+   instantiation, the constexpr calls and the constraints that hold the
+   diagnostic.  For a text sink, each printer of the context prints its
+   lines into the text sink.  For each other sink, each line goes into a
+   list of context lines, with no location prefix and no indentation
+   (diagnostics::context::set_context_lines_callback).  */
+
+class cp_context_out
+{
+public:
+  /* Print the context into TEXT_OUTPUT.  The printers change the state that
+     tells them which context to print, for example to print an
+     instantiation context only one time.  */
+  explicit cp_context_out (diagnostics::text_sink &text_output)
+  : m_text_output (&text_output),
+    m_context (text_output.get_context ()),
+    m_printer (nullptr),
+    m_lines (nullptr),
+    m_update_state (true),
+    m_kind (nullptr)
+  {}
+
+  /* Add the context to LINES, with PP to format each line.  The printers
+     change their state only when UPDATE_STATE is true.  */
+  cp_context_out (diagnostics::context &context, pretty_printer &pp,
+		  diagnostics::context_lines &lines, bool update_state)
+  : m_text_output (nullptr),
+    m_context (context),
+    m_printer (&pp),
+    m_lines (&lines),
+    m_update_state (update_state),
+    m_kind (nullptr)
+  {}
+
+  /* Return the text sink, or null when the lines go into a list.  */
+  diagnostics::text_sink *text_output () const { return m_text_output; }
+
+  diagnostics::context &get_context () const { return m_context; }
+
+  /* Return the printer that formats the current line.  */
+  pretty_printer *get_printer () const
+  {
+    return m_text_output ? m_text_output->get_printer () : m_printer;
+  }
+
+  bool update_state_p () const { return m_update_state; }
+
+  /* Set the kind of the lines that go into the list after this call.  */
+  void set_kind (const char *kind) { m_kind = kind; }
+
+  /* Start a line of the list.  */
+  void begin_line () { pp_clear_output_area (m_printer); }
+
+  /* Add the text of the current line to the list, with LOC and with no
+     trailing newline.  A text sink prints the location of a context line as
+     print_location does: the expansion of LOC, with its column only when
+     the context shows columns.  */
+  void end_line (location_t loc)
+  {
+    char *text = xstrdup (pp_formatted_text (m_printer));
+    size_t length = strlen (text);
+    while (length > 0 && text[length - 1] == '\n')
+      text[--length] = '\0';
+    expanded_location text_location = expand_location (loc);
+    if (!m_context.m_show_column)
+      text_location.column = -1;
+    m_lines->add (loc, text_location, text, m_kind, false);
+    free (text);
+    pp_clear_output_area (m_printer);
+  }
+
+private:
+  diagnostics::text_sink *m_text_output;
+  diagnostics::context &m_context;
+  pretty_printer *m_printer;
+  diagnostics::context_lines *m_lines;
+  bool m_update_state;
+  const char *m_kind;
+};
+
+static void maybe_print_constexpr_context (cp_context_out &);
+static void maybe_print_instantiation_context (cp_context_out &);
+static void print_instantiation_full_context (cp_context_out &);
+static void print_instantiation_partial_context (cp_context_out &,
 						 struct tinst_level *,
 						 location_t);
-static void maybe_print_constraint_context (diagnostics::text_sink &);
+static void maybe_print_constraint_context (cp_context_out &);
 static void cp_diagnostic_text_starter (diagnostics::text_sink &,
 					const diagnostics::diagnostic_info *);
-static void cp_print_error_function (diagnostics::text_sink &,
+static void cp_collect_context_lines (diagnostics::context &,
+				      const diagnostics::diagnostic_info &,
+				      pretty_printer &,
+				      diagnostics::context_lines &,
+				      bool);
+static void cp_print_error_function (cp_context_out &,
 				     const diagnostics::diagnostic_info *);
 
 static bool cp_printer (pretty_printer *, text_info *, const char *,
@@ -307,6 +394,7 @@ cxx_initialize_diagnostics (diagnostics::context *context)
 
   c_common_diagnostics_set_defaults (context);
   diagnostics::text_starter (context) = cp_diagnostic_text_starter;
+  context->set_context_lines_callback (cp_collect_context_lines);
   /* diagnostic_finalizer is already c_diagnostic_text_finalizer.  */
   context->set_format_decoder (cp_printer);
   context->set_adjust_diagnostic_info_callback (cp_adjust_diagnostic_info);
@@ -3979,7 +4067,8 @@ cxx_print_error_function (diagnostics::text_sink &text_output,
   lhd_print_error_function (text_output, file, diagnostic);
 
   pp_set_prefix (text_output.get_printer (), prefix);
-  maybe_print_instantiation_context (text_output);
+  cp_context_out out (text_output);
+  maybe_print_instantiation_context (out);
 }
 
 static void
@@ -3989,18 +4078,41 @@ cp_diagnostic_text_starter (diagnostics::text_sink &text_output,
   pp_set_prefix (text_output.get_printer (),
 		 text_output.build_indent_prefix (true));
   text_output.report_current_module (diagnostic_location (diagnostic));
-  cp_print_error_function (text_output, diagnostic);
-  maybe_print_instantiation_context (text_output);
-  maybe_print_constexpr_context (text_output);
-  maybe_print_constraint_context (text_output);
+  cp_context_out out (text_output);
+  cp_print_error_function (out, diagnostic);
+  maybe_print_instantiation_context (out);
+  maybe_print_constexpr_context (out);
+  maybe_print_constraint_context (out);
   pp_set_prefix (text_output.get_printer (),
 		 text_output.build_prefix (*diagnostic));
+}
+
+/* Add the C++ context of DIAGNOSTIC to LINES for the sinks that are not
+   text sinks (diagnostics::context::set_context_lines_callback).  The lines
+   are the lines that cp_diagnostic_text_starter prints before the
+   diagnostic, and the macro expansion trace that
+   c_diagnostic_text_finalizer prints after it.  */
+
+static void
+cp_collect_context_lines (diagnostics::context &context,
+			  const diagnostics::diagnostic_info &diagnostic,
+			  pretty_printer &pp,
+			  diagnostics::context_lines &lines,
+			  bool update_state)
+{
+  cp_context_out out (context, pp, lines, update_state);
+  cp_print_error_function (out, &diagnostic);
+  maybe_print_instantiation_context (out);
+  maybe_print_constexpr_context (out);
+  maybe_print_constraint_context (out);
+  diagnostics::collect_expanded_macro_context
+    (context, diagnostic_location (&diagnostic), pp, lines);
 }
 
 /* Print current function onto BUFFER, in the process of reporting
    a diagnostic message.  Called from cp_diagnostic_starter.  */
 static void
-cp_print_error_function (diagnostics::text_sink &text_output,
+cp_print_error_function (cp_context_out &out,
 			 const diagnostics::diagnostic_info *diagnostic)
 {
   /* If we are in an instantiation context, current_function_decl is likely
@@ -4010,17 +4122,25 @@ cp_print_error_function (diagnostics::text_sink &text_output,
   /* The above is true for constraint satisfaction also.  */
   if (current_failed_constraint)
     return;
-  diagnostics::context *const context = &text_output.get_context ();
+  diagnostics::context *const context = &out.get_context ();
   if (diagnostic_last_function_changed (context, diagnostic))
     {
-      pretty_printer *const pp = text_output.get_printer ();
-      char *old_prefix = pp_take_prefix (pp);
-      const char *file = LOCATION_FILE (diagnostic_location (diagnostic));
+      diagnostics::text_sink *const text_output = out.text_output ();
+      out.set_kind ("function");
+      pretty_printer *const pp = out.get_printer ();
       tree abstract_origin = diagnostic_abstract_origin (diagnostic);
-      char *new_prefix = (file && abstract_origin == NULL)
-			 ? text_output.file_name_as_prefix (file) : NULL;
+      char *old_prefix = nullptr;
+      if (text_output)
+	{
+	  old_prefix = pp_take_prefix (pp);
+	  const char *file = LOCATION_FILE (diagnostic_location (diagnostic));
+	  char *new_prefix = (file && abstract_origin == NULL)
+			     ? text_output->file_name_as_prefix (file) : NULL;
 
-      pp_set_prefix (pp, new_prefix);
+	  pp_set_prefix (pp, new_prefix);
+	}
+      else
+	out.begin_line ();
 
       if (current_function_decl == NULL)
 	pp_string (pp, _("At global scope:"));
@@ -4080,7 +4200,7 @@ cp_print_error_function (diagnostics::text_sink &text_output,
 		  pp_newline (pp);
 		  if (s.file != NULL)
 		    {
-		      if (text_output.show_column_p () && s.column != 0)
+		      if (context->m_show_column && s.column != 0)
 			pp_printf (pp,
 				   G_("    inlined from %qD at %r%s:%d:%d%R"),
 				   fndecl,
@@ -4100,9 +4220,13 @@ cp_print_error_function (diagnostics::text_sink &text_output,
 	  pp_character (pp, ':');
 	}
       pp_newline (pp);
+      if (!text_output)
+	out.end_line (diagnostic_location (diagnostic));
 
-      diagnostic_set_last_function (context, diagnostic);
-      pp->set_prefix (old_prefix);
+      if (out.update_state_p ())
+	diagnostic_set_last_function (context, diagnostic);
+      if (text_output)
+	pp->set_prefix (old_prefix);
     }
 }
 
@@ -4186,19 +4310,27 @@ inform_tree_category (tree t)
 /* Report the full context of a current template instantiation,
    onto BUFFER.  */
 static void
-print_instantiation_full_context (diagnostics::text_sink &text_output)
+print_instantiation_full_context (cp_context_out &out)
 {
   struct tinst_level *p = current_instantiation ();
   location_t location = input_location;
 
   if (p)
     {
+      /* A line of a list of context lines has no indentation and no file
+	 name, because the location of the line gives the file.  */
+      diagnostics::text_sink *const text_output = out.text_output ();
       bool show_file
-	= ((!text_output.show_nesting_p ())
-	   || text_output.show_locations_in_nesting_p ());
-      char *indent = text_output.build_indent_prefix (true);
+	= (text_output
+	   && ((!text_output->show_nesting_p ())
+	       || text_output->show_locations_in_nesting_p ()));
+      char *indent = (text_output
+		      ? text_output->build_indent_prefix (true)
+		      : xstrdup (""));
       bool expansion_stmt_p = TREE_CODE (p->tldcl) == TEMPLATE_FOR_STMT;
-      pp_verbatim (text_output.get_printer (),
+      if (!text_output)
+	out.begin_line ();
+      pp_verbatim (out.get_printer (),
 		   expansion_stmt_p
 		   ? G_("%s%s%sIn instantiation of %<template for%> "
 			"iteration %E:\n")
@@ -4211,12 +4343,15 @@ print_instantiation_full_context (diagnostics::text_sink &text_output)
 		   expansion_stmt_p
 		   ? TREE_VEC_ELT (p->targs, 0)
 		   : p->get_node ());
+      if (!text_output)
+	out.end_line (location);
       free (indent);
       location = p->locus;
       p = p->next;
     }
 
-  print_instantiation_partial_context (text_output, p, location);
+  out.set_kind ("instantiation-step");
+  print_instantiation_partial_context (out, p, location);
 }
 
 static void
@@ -4244,41 +4379,56 @@ print_location (diagnostics::text_sink &text_output,
 
    Otherwise (when the text output has !show_nesting_p), the ctor prints
    the location as leading information on the same line, and the
-   dtor optionally calls diagnostic_show_locus.  */
+   dtor optionally calls diagnostic_show_locus.
+
+   When the context goes into a list of context lines (cp_context_out),
+   the ctor starts a line and the dtor adds it to the list with the
+   location, with no indentation and no source display.  */
 
 class auto_context_line
 {
 public:
-  auto_context_line (diagnostics::text_sink &text_output,
+  auto_context_line (cp_context_out &out,
 		     location_t loc,
 		     bool show_locus = false)
-  : m_text_output (text_output),
+  : m_out (out),
+    m_text_output (out.text_output ()),
     m_loc (loc),
     m_show_locus (show_locus),
-    m_nesting_level (text_output.get_context ().get_diagnostic_nesting_level ()),
+    m_nesting_level (out.get_context ().get_diagnostic_nesting_level ()),
     m_location_printed (false)
   {
-    char *indent = m_text_output.build_indent_prefix (true);
-    pp_verbatim (m_text_output.get_printer (), indent);
-    free (indent);
-    if (m_nesting_level == 0 || !m_text_output.show_nesting_p ())
+    if (!m_text_output)
       {
-	print_location (m_text_output, m_loc);
+	m_out.begin_line ();
+	return;
+      }
+    char *indent = m_text_output->build_indent_prefix (true);
+    pp_verbatim (m_text_output->get_printer (), indent);
+    free (indent);
+    if (m_nesting_level == 0 || !m_text_output->show_nesting_p ())
+      {
+	print_location (*m_text_output, m_loc);
 	m_location_printed = true;
       }
   }
   ~auto_context_line ()
   {
-    pretty_printer *const pp = m_text_output.get_printer ();
-    if (m_text_output.show_nesting_p ())
+    if (!m_text_output)
       {
-	if (m_text_output.show_locations_in_nesting_p ())
+	m_out.end_line (m_loc);
+	return;
+      }
+    pretty_printer *const pp = m_text_output->get_printer ();
+    if (m_text_output->show_nesting_p ())
+      {
+	if (m_text_output->show_locations_in_nesting_p ())
 	  {
-	    char *indent = m_text_output.build_indent_prefix (false);
+	    char *indent = m_text_output->build_indent_prefix (false);
 	    if (!m_location_printed)
 	      {
 		pp_verbatim (pp, indent);
-		print_location (m_text_output, m_loc);
+		print_location (*m_text_output, m_loc);
 		pp_newline (pp);
 		m_location_printed = true;
 	      }
@@ -4286,8 +4436,8 @@ public:
 	    char *saved_prefix = pp_take_prefix (pp);
 	    pp_set_prefix (pp, indent);
 	    gcc_rich_location rich_loc (m_loc);
-	    diagnostic_show_locus (&m_text_output.get_context (),
-				   m_text_output.get_source_printing_options (),
+	    diagnostic_show_locus (&m_text_output->get_context (),
+				   m_text_output->get_source_printing_options (),
 				   &rich_loc,
 				   diagnostics::kind::note, pp);
 	    pp_set_prefix (pp, saved_prefix);
@@ -4298,15 +4448,16 @@ public:
 	char *saved_prefix = pp_take_prefix (pp);
 	pp_set_prefix (pp, nullptr);
 	gcc_rich_location rich_loc (m_loc);
-	diagnostic_show_locus (&m_text_output.get_context (),
-			       m_text_output.get_source_printing_options (),
+	diagnostic_show_locus (&m_text_output->get_context (),
+			       m_text_output->get_source_printing_options (),
 			       &rich_loc,
 			       diagnostics::kind::note, pp);
 	pp_set_prefix (pp, saved_prefix);
       }
   }
 private:
-  diagnostics::text_sink &m_text_output;
+  cp_context_out &m_out;
+  diagnostics::text_sink *const m_text_output;
   location_t m_loc;
   bool m_show_locus;
   int m_nesting_level;
@@ -4317,16 +4468,16 @@ private:
    prints a single line of instantiation context.  */
 
 static void
-print_instantiation_partial_context_line (diagnostics::text_sink &text_output,
+print_instantiation_partial_context_line (cp_context_out &out,
 					  struct tinst_level *t,
 					  location_t loc, bool recursive_p)
 {
   if (loc == UNKNOWN_LOCATION)
     return;
 
-  auto_context_line sentinel (text_output, loc, true);
+  auto_context_line sentinel (out, loc, true);
 
-  pretty_printer *const pp = text_output.get_printer ();
+  pretty_printer *const pp = out.get_printer ();
 
   if (t != NULL)
     {
@@ -4362,7 +4513,7 @@ print_instantiation_partial_context_line (diagnostics::text_sink &text_output,
 /* Same as print_instantiation_full_context but less verbose.  */
 
 static void
-print_instantiation_partial_context (diagnostics::text_sink &text_output,
+print_instantiation_partial_context (cp_context_out &out,
 				     struct tinst_level *t0, location_t loc)
 {
   struct tinst_level *t;
@@ -4396,15 +4547,15 @@ print_instantiation_partial_context (diagnostics::text_sink &text_output,
 	{
 	  gcc_assert (t != NULL);
 	  if (loc != t->locus)
-	    print_instantiation_partial_context_line (text_output, t, loc,
+	    print_instantiation_partial_context_line (out, t, loc,
 						      /*recursive_p=*/false);
 	  loc = t->locus;
 	  t = t->next;
 	}
       if (t != NULL && skip > 0)
 	{
-	  auto_context_line sentinel (text_output, loc);
-	  pp_verbatim (text_output.get_printer (),
+	  auto_context_line sentinel (out, loc);
+	  pp_verbatim (out.get_printer (),
 		       G_("[ skipping %d instantiation contexts,"
 			  " use -ftemplate-backtrace-limit=0 to disable ]\n"),
 		       skip);
@@ -4422,40 +4573,43 @@ print_instantiation_partial_context (diagnostics::text_sink &text_output,
 	  loc = t->locus;
 	  t = t->next;
 	}
-      print_instantiation_partial_context_line (text_output, t, loc,
+      print_instantiation_partial_context_line (out, t, loc,
 						t->locus == loc);
       loc = t->locus;
       t = t->next;
     }
-  print_instantiation_partial_context_line (text_output, NULL, loc,
+  print_instantiation_partial_context_line (out, NULL, loc,
 					    /*recursive_p=*/false);
 }
 
 /* Called from cp_thing to print the template context for an error.  */
 static void
-maybe_print_instantiation_context (diagnostics::text_sink &text_output)
+maybe_print_instantiation_context (cp_context_out &out)
 {
   if (!problematic_instantiation_changed () || current_instantiation () == 0)
     return;
 
-  record_last_problematic_instantiation ();
-  print_instantiation_full_context (text_output);
+  out.set_kind ("instantiation");
+  if (out.update_state_p ())
+    record_last_problematic_instantiation ();
+  print_instantiation_full_context (out);
 }
 
 /* Report what constexpr call(s) we're trying to expand, if any.  */
 
 void
-maybe_print_constexpr_context (diagnostics::text_sink &text_output)
+maybe_print_constexpr_context (cp_context_out &out)
 {
-  vec<tree> call_stack = cx_error_context ();
+  vec<tree> call_stack = cx_error_context (out.update_state_p ());
   unsigned ix;
   tree t;
 
+  out.set_kind ("constexpr");
   FOR_EACH_VEC_ELT (call_stack, ix, t)
     {
       const char *s = expr_as_string (t, 0);
-      pretty_printer *const pp = text_output.get_printer ();
-      auto_context_line sentinel (text_output, EXPR_LOCATION (t));
+      pretty_printer *const pp = out.get_printer ();
+      auto_context_line sentinel (out, EXPR_LOCATION (t));
       pp_verbatim (pp,
 		   G_("in %<constexpr%> expansion of %qs"),
 		   s);
@@ -4465,26 +4619,26 @@ maybe_print_constexpr_context (diagnostics::text_sink &text_output)
 
 
 static void
-print_constrained_decl_info (diagnostics::text_sink &text_output,
+print_constrained_decl_info (cp_context_out &out,
 			     tree decl)
 {
-  auto_context_line sentinel (text_output, DECL_SOURCE_LOCATION (decl));
-  pretty_printer *const pp = text_output.get_printer ();
+  auto_context_line sentinel (out, DECL_SOURCE_LOCATION (decl));
+  pretty_printer *const pp = out.get_printer ();
   pp_verbatim (pp, G_("required by the constraints of %q#D\n"), decl);
 }
 
 static void
-print_concept_check_info (diagnostics::text_sink &text_output,
+print_concept_check_info (cp_context_out &out,
 			  tree expr, tree map, tree args)
 {
   gcc_assert (concept_check_p (expr));
 
   tree tmpl = TREE_OPERAND (expr, 0);
 
-  auto_context_line sentinel (text_output, DECL_SOURCE_LOCATION (tmpl));
+  auto_context_line sentinel (out, DECL_SOURCE_LOCATION (tmpl));
 
   cxx_pretty_printer *const pp
-    = (cxx_pretty_printer *)text_output.get_printer ();
+    = (cxx_pretty_printer *)out.get_printer ();
   pp_verbatim (pp, G_("required for the satisfaction of %qE"), expr);
   if (map && map != error_mark_node)
     {
@@ -4499,31 +4653,31 @@ print_concept_check_info (diagnostics::text_sink &text_output,
    context, if any.  */
 
 static tree
-print_constraint_context_head (diagnostics::text_sink &text_output,
+print_constraint_context_head (cp_context_out &out,
 			       tree cxt, tree args)
 {
   tree src = TREE_VALUE (cxt);
   if (!src)
     {
-      auto_context_line sentinel (text_output, input_location);
-      pretty_printer *const pp = text_output.get_printer ();
+      auto_context_line sentinel (out, input_location);
+      pretty_printer *const pp = out.get_printer ();
       pp_verbatim (pp, G_("required for constraint satisfaction\n"));
       return NULL_TREE;
     }
   if (DECL_P (src))
     {
-      print_constrained_decl_info (text_output, src);
+      print_constrained_decl_info (out, src);
       return NULL_TREE;
     }
   else
     {
-      print_concept_check_info (text_output, src, TREE_PURPOSE (cxt), args);
+      print_concept_check_info (out, src, TREE_PURPOSE (cxt), args);
       return TREE_CHAIN (cxt);
     }
 }
 
 static void
-print_requires_expression_info (diagnostics::text_sink &text_output,
+print_requires_expression_info (cp_context_out &out,
 				tree constr, tree args)
 {
 
@@ -4533,9 +4687,9 @@ print_requires_expression_info (diagnostics::text_sink &text_output,
   if (map == error_mark_node)
     return;
 
-  auto_context_line sentinel (text_output, cp_expr_loc_or_input_loc (expr));
+  auto_context_line sentinel (out, cp_expr_loc_or_input_loc (expr));
   cxx_pretty_printer *const pp
-    = static_cast <cxx_pretty_printer *> (text_output.get_printer ());
+    = static_cast <cxx_pretty_printer *> (out.get_printer ());
 
   tree parms = TREE_OPERAND (expr, 0);
   pp_verbatim (pp, parms ? G_("in requirements with ")
@@ -4553,7 +4707,7 @@ print_requires_expression_info (diagnostics::text_sink &text_output,
 }
 
 void
-maybe_print_single_constraint_context (diagnostics::text_sink &text_output,
+maybe_print_single_constraint_context (cp_context_out &out,
 				       tree failed)
 {
   if (!failed)
@@ -4568,36 +4722,47 @@ maybe_print_single_constraint_context (diagnostics::text_sink &text_output,
   tree args = TREE_PURPOSE (failed);
 
   /* Print the stack of requirements.  */
-  cxt = print_constraint_context_head (text_output, cxt, args);
+  cxt = print_constraint_context_head (out, cxt, args);
   while (cxt && !DECL_P (TREE_VALUE (cxt)))
     {
       tree expr = TREE_VALUE (cxt);
       tree map = TREE_PURPOSE (cxt);
-      print_concept_check_info (text_output, expr, map, args);
+      print_concept_check_info (out, expr, map, args);
       cxt = TREE_CHAIN (cxt);
     }
 
   /* For certain constraints, we can provide additional context.  */
   if (TREE_CODE (constr) == ATOMIC_CONSTR
       && TREE_CODE (ATOMIC_CONSTR_EXPR (constr)) == REQUIRES_EXPR)
-    print_requires_expression_info (text_output, constr, args);
+    print_requires_expression_info (out, constr, args);
+}
+
+/* Print the context of each failed constraint of the chain CUR, the last
+   (the outermost) first.  */
+
+static void
+print_failed_constraint_chain (cp_context_out &out, tree cur)
+{
+  if (TREE_CHAIN (cur))
+    print_failed_constraint_chain (out, TREE_CHAIN (cur));
+  maybe_print_single_constraint_context (out, cur);
 }
 
 void
-maybe_print_constraint_context (diagnostics::text_sink &text_output)
+maybe_print_constraint_context (cp_context_out &out)
 {
   if (!current_failed_constraint)
     return;
 
+  out.set_kind ("constraint");
   tree cur = current_failed_constraint;
 
-  /* Recursively print nested contexts.  */
-  current_failed_constraint = TREE_CHAIN (current_failed_constraint);
-  if (current_failed_constraint)
-    maybe_print_constraint_context (text_output);
+  /* The chain prints one time: the first diagnostic of a failed constraint
+     empties the chain before its contexts print.  */
+  if (out.update_state_p ())
+    current_failed_constraint = NULL_TREE;
 
-  /* Print this context.  */
-  maybe_print_single_constraint_context (text_output, cur);
+  print_failed_constraint_chain (out, cur);
 }
 
 /* Return true iff TYPE_A and TYPE_B are template types that are

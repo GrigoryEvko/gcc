@@ -132,6 +132,13 @@ public:
   void
   set_main_input_filename (const char *name);
 
+  void
+  set_line_maps (const line_maps *line_maps)
+  {
+    gcc_assert (line_maps);
+    m_line_maps = line_maps;
+  }
+
   void on_report_diagnostic (const diagnostic_info &diagnostic,
 			     enum kind orig_diag_kind,
 			     html_sink_buffer *buffer);
@@ -1413,6 +1420,12 @@ public:
   set_main_input_filename (const char *name) final override
   {
     m_builder.set_main_input_filename (name);
+  }
+
+  void
+  set_line_maps (const line_maps *line_maps) final override
+  {
+    m_builder.set_line_maps (line_maps);
   }
 
   std::unique_ptr<per_sink_buffer>

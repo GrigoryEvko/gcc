@@ -468,7 +468,8 @@ class sarif_result : public sarif_location_manager
 {
 public:
   sarif_result (unsigned idx_within_parent)
-  : m_idx_within_parent (idx_within_parent)
+  : m_idx_within_parent (idx_within_parent),
+    m_num_nested_diagnostics (0)
   {}
 
   unsigned get_index_within_parent () const { return m_idx_within_parent; }
@@ -480,8 +481,16 @@ public:
   void on_diagram (const diagram &d,
 		   sarif_builder &builder);
 
+  void
+  add_context_lines (const diagnostic_info &diagnostic,
+		     bool after,
+		     sarif_builder &builder);
+
 private:
   const unsigned m_idx_within_parent;
+
+  /* The number of nested diagnostics that the result holds.  */
+  unsigned m_num_nested_diagnostics;
 };
 
 /* Subclass of sarif_object for SARIF "location" objects
@@ -808,6 +817,13 @@ public:
 
   void
   set_main_input_filename (const char *name);
+
+  void
+  set_line_maps (const line_maps *line_maps)
+  {
+    gcc_assert (line_maps);
+    m_line_maps = line_maps;
+  }
 
   void on_report_diagnostic (const diagnostic_info &diagnostic,
 			     enum kind orig_diag_kind,
@@ -1344,11 +1360,71 @@ sarif_location_manager::process_worklist_item (sarif_builder &builder,
    so we lazily set this property and populate the array if and when
    secondary diagnostics occur (such as notes to a warning).  */
 
+static char *
+make_rule_id_for_diagnostic_kind (enum kind diag_kind);
+
+/* Return a "gcc/textLocation" object for TEXT_LOCATION: the file, the line
+   and the column that a text sink prints for a diagnostic or a context
+   line.  Return null when TEXT_LOCATION has no file.  The object has no line
+   when the line is 0, and no column when the column is less than 0.  */
+
+static std::unique_ptr<json::object>
+make_text_location_object (const expanded_location &text_location)
+{
+  if (!text_location.file)
+    return nullptr;
+  auto text_location_obj = std::make_unique<json::object> ();
+  text_location_obj->set_string ("file", text_location.file);
+  if (text_location.line > 0)
+    {
+      text_location_obj->set_integer ("line", text_location.line);
+      if (text_location.column >= 0)
+	text_location_obj->set_integer ("column", text_location.column);
+    }
+  return text_location_obj;
+}
+
+/* Return the file, the line and the column that a text sink prints for
+   DIAGNOSTIC, as text_sink::get_location_text gives them: the spelling point
+   of the caret, and the column of the column policy of DC when DC shows
+   columns.  The column is -1 when DC shows no column.  */
+
+static expanded_location
+get_text_location (const context &dc, const diagnostic_info &diagnostic)
+{
+  expanded_location text_location = diagnostic_expand_location (&diagnostic);
+  if (text_location.file
+      && !strcmp (text_location.file, special_fname_builtin ()))
+    text_location.line = 0;
+  text_location.column = (dc.m_show_column
+			  ? column_policy (dc).converted_column (text_location)
+			  : -1);
+  return text_location;
+}
+
+/* Set the property "gcc/textLocation" of BAG to the location that a text
+   sink prints for DIAGNOSTIC.  */
+
+static void
+set_text_location (sarif_property_bag &bag, const context &dc,
+		   const diagnostic_info &diagnostic)
+{
+  if (auto text_location_obj
+	= make_text_location_object (get_text_location (dc, diagnostic)))
+    bag.set ("gcc/textLocation", std::move (text_location_obj));
+}
+
 void
 sarif_result::on_nested_diagnostic (const diagnostic_info &diagnostic,
-				    enum kind /*orig_diag_kind*/,
+				    enum kind orig_diag_kind,
 				    sarif_builder &builder)
 {
+  m_num_nested_diagnostics++;
+
+  /* The context lines that a text sink prints before the diagnostic come
+     before its location.  */
+  add_context_lines (diagnostic, false, builder);
+
   /* We don't yet generate meaningful logical locations for notes;
      sometimes these will related to current_function_decl, but
      often they won't.  */
@@ -1367,7 +1443,70 @@ sarif_result::on_nested_diagnostic (const diagnostic_info &diagnostic,
   bag.set_integer ("nestingLevel",
 		   builder.get_context ().get_diagnostic_nesting_level ());
 
+  /* A location object has no "level" property, so give the kind of the
+     nested diagnostic, such as "error" or "note", and its option, as the
+     "ruleId" of a result gives them.  */
+  char *kind_text = make_rule_id_for_diagnostic_kind (diagnostic.m_kind);
+  bag.set_string ("gcc/kind", kind_text);
+  free (kind_text);
+  if (char *option_text
+	= builder.get_context ().make_option_name (diagnostic.m_option_id,
+						   orig_diag_kind,
+						   diagnostic.m_kind))
+    {
+      bag.set_string ("gcc/option", option_text);
+      free (option_text);
+    }
+  set_text_location (bag, builder.get_context (), diagnostic);
+
   add_related_location (std::move (location_obj), builder);
+
+  add_context_lines (diagnostic, true, builder);
+}
+
+/* Add each context line of DIAGNOSTIC whose m_after is AFTER as a related
+   location, with its message and the nesting level of DIAGNOSTIC.  The
+   property "gcc/context" gives the kind of the line.  The property
+   "gcc/contextOf" gives the diagnostic of the line: 0 for the result
+   itself, and N for the Nth nested diagnostic of the result.  The property
+   "gcc/placement" tells whether a text sink prints the line "before" or
+   "after" that diagnostic.  */
+
+void
+sarif_result::add_context_lines (const diagnostic_info &diagnostic,
+				 bool after,
+				 sarif_builder &builder)
+{
+  if (!diagnostic.m_context_lines)
+    return;
+  for (const context_line &line : diagnostic.m_context_lines->m_lines)
+    {
+      if (line.m_after != after)
+	continue;
+      std::unique_ptr<sarif_location> location_obj;
+      if (line.m_location > BUILTINS_LOCATION)
+	{
+	  rich_location rich_loc (line_table, line.m_location);
+	  location_obj
+	    = builder.make_location_object (this, rich_loc,
+					    logical_locations::key (),
+					    diagnostic_artifact_role::result_file);
+	}
+      else
+	location_obj = std::make_unique<sarif_location> ();
+      location_obj->set<sarif_message> ("message",
+					builder.make_message_object (line.m_text));
+      sarif_property_bag &bag = location_obj->get_or_create_properties ();
+      bag.set_integer ("nestingLevel",
+		       builder.get_context ().get_diagnostic_nesting_level ());
+      bag.set_string ("gcc/context", line.m_kind);
+      bag.set_integer ("gcc/contextOf", m_num_nested_diagnostics);
+      bag.set_string ("gcc/placement", after ? "after" : "before");
+      if (auto text_location_obj
+	    = make_text_location_object (line.m_text_location))
+	bag.set ("gcc/textLocation", std::move (text_location_obj));
+      add_related_location (std::move (location_obj), builder);
+    }
 }
 
 /* Handle diagrams that occur within a diagnostic group.
@@ -2125,6 +2264,11 @@ sarif_builder::make_result_object (const diagnostic_info &diagnostic,
   pp_clear_output_area (m_printer);
   result_obj->set<sarif_message> ("message", std::move (message_obj));
 
+  /* The location that a text sink prints for the diagnostic, which can be
+     a point of the source other than the start of the region.  */
+  set_text_location (result_obj->get_or_create_properties (), m_context,
+		     diagnostic);
+
   /* "locations" property (SARIF v2.1.0 section 3.27.12).  */
   result_obj->set<json::array>
     ("locations",
@@ -2157,9 +2301,12 @@ sarif_builder::make_result_object (const diagnostic_info &diagnostic,
 	  result_obj->set<json::array> ("graphs", std::move (graphs_arr));
       }
 
-  /* The "relatedLocations" property (SARIF v2.1.0 section 3.27.22) is
-     set up later, if any nested diagnostics occur within this diagnostic
-     group.  */
+  /* The "relatedLocations" property (SARIF v2.1.0 section 3.27.22) holds
+     the context lines of the diagnostic first, such as the instantiation
+     context of a C++ diagnostic.  It gets more locations later, if any
+     nested diagnostics occur within this diagnostic group.  */
+  result_obj->add_context_lines (diagnostic, false, *this);
+  result_obj->add_context_lines (diagnostic, true, *this);
 
   /* "fixes" property (SARIF v2.1.0 section 3.27.30).  */
   const rich_location *richloc = diagnostic.m_richloc;
@@ -4025,6 +4172,12 @@ public:
   set_main_input_filename (const char *name) final override
   {
     m_builder.set_main_input_filename (name);
+  }
+
+  void
+  set_line_maps (const line_maps *line_maps) final override
+  {
+    m_builder.set_line_maps (line_maps);
   }
 
   std::unique_ptr<per_sink_buffer>

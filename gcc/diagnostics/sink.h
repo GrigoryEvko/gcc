@@ -67,6 +67,11 @@ public:
      e.g. for titles of HTML, for SARIF's artifact metadata.  */
   virtual void set_main_input_filename (const char *) {}
 
+  /* Vfunc for notifying this format that the line maps of the
+     translation unit have changed, e.g. when the C family frontends
+     read a precompiled header, which replaces "line_table".  */
+  virtual void set_line_maps (const line_maps *) {}
+
   /* Vfunc for making an appropriate per_sink_buffer
      subclass for this format.  */
   virtual std::unique_ptr<per_sink_buffer>

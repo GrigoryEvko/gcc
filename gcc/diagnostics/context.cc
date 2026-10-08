@@ -166,6 +166,7 @@ context::initialize (int n_opts)
   m_max_errors = 0;
   m_internal_error = nullptr;
   m_adjust_diagnostic_info = nullptr;
+  m_context_lines_cb = nullptr;
   m_text_callbacks.m_begin_diagnostic = default_text_starter;
   m_text_callbacks.m_text_start_span
     = default_start_span_fn<to_text>;
@@ -527,6 +528,16 @@ context::set_main_input_filename (const char *filename)
 {
   for (auto sink_ : m_sinks)
     sink_->set_main_input_filename (filename);
+}
+
+/* Notify each sink that LINE_MAPS replaces the line maps of the
+   translation unit, e.g. after reading a precompiled header.  */
+
+void
+context::set_line_maps (const line_maps *line_maps)
+{
+  for (auto sink_ : m_sinks)
+    sink_->set_line_maps (line_maps);
 }
 
 std::unique_ptr<client_data_hooks>
@@ -1473,6 +1484,10 @@ context::report_diagnostic (diagnostic_info *diagnostic)
 	    = expand_location (diagnostic_location (diagnostic));
 	  fnotice (stderr, "%s:%d: confused by earlier errors, bailing out\n",
 		   s.file, s.line);
+	  /* Write the outputs of the earlier diagnostics, as the paths for
+	     an ICE and for a fatal error do.  Without this, a .sarif file
+	     stays empty.  */
+	  finish ();
 	  exit (ICE_EXIT_CODE);
 	}
       if (m_internal_error)
@@ -1506,6 +1521,35 @@ context::report_diagnostic (diagnostic_info *diagnostic)
     }
   m_diagnostic_groups.m_emission_count++;
 
+  /* A text sink prints the context of the diagnostic through its starter
+     and its finalizer, and these can change the state that gives the
+     context.  So collect the context lines for the other sinks here, before
+     the first sink.  */
+  context_lines lines;
+  if (m_context_lines_cb)
+    {
+      bool has_text_sink = false;
+      bool has_other_sink = false;
+      for (auto sink_ : m_sinks)
+	if (sink_->dyn_cast_text_sink ())
+	  has_text_sink = true;
+	else
+	  has_other_sink = true;
+      if (has_other_sink)
+	{
+	  std::unique_ptr<pretty_printer> pp = clone_printer ();
+	  pp_show_color (pp.get ()) = false;
+	  pp->set_url_format (URL_FORMAT_NONE);
+	  pp_set_prefix (pp.get (), nullptr);
+	  /* The printer only formats the text of the lines.  A flush, for
+	     example in the dump of a tree, must keep the text in the buffer and
+	     write nothing to the stream of the printer.  */
+	  pp_buffer (pp.get ())->m_flush_p = false;
+	  m_context_lines_cb (*this, *diagnostic, *pp, lines, !has_text_sink);
+	  diagnostic->m_context_lines = &lines;
+	}
+    }
+
   va_list *orig_args = diagnostic->m_message.m_args_ptr;
   for (auto sink_ : m_sinks)
     {
@@ -1534,6 +1578,7 @@ context::report_diagnostic (diagnostic_info *diagnostic)
 	 phase 3 of formatting, and for printing the result.  */
       sink_->on_report_diagnostic (*diagnostic, orig_diag_kind);
     }
+  diagnostic->m_context_lines = nullptr;
 
   const int tabstop = get_column_options ().m_tabstop;
 

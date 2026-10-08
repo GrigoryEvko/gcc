@@ -87,6 +87,18 @@ typedef void (*text_finalizer_fn) (text_sink &,
 				   const diagnostic_info *,
 				   enum kind);
 
+/* A client hook that adds the context lines of a diagnostic to LINES, with
+   PP to format the text of each line.  When UPDATE_STATE is true, no text
+   sink reports the diagnostic, and the hook changes its state as the text
+   starter does, for example to print an instantiation context only one
+   time.  When UPDATE_STATE is false, the hook changes no state, because the
+   text sinks change it after the hook.  */
+typedef void (*context_lines_fn) (context &,
+				  const diagnostic_info &,
+				  pretty_printer &pp,
+				  context_lines &lines,
+				  bool update_state);
+
 /* A bundle of state for determining column numbers in diagnostics
    (tab stops, whether to start at 0 or 1, etc).
    Uses a file_cache to handle tabs.  */
@@ -580,6 +592,7 @@ public:
   }
 
   void set_main_input_filename (const char *filename);
+  void set_line_maps (const line_maps *line_maps);
 
   void
   set_permissive_option (option_id opt_permissive)
@@ -609,7 +622,15 @@ public:
   }
 
   void
+  set_context_lines_callback (context_lines_fn cb)
+  {
+    m_context_lines_cb = cb;
+  }
+
+  void
   inhibit_notes () { m_inhibit_notes_p = true; }
+  bool
+  inhibit_notes_p () const { return m_inhibit_notes_p; }
 
   source_printing_options &
   get_source_printing_options ()
@@ -742,6 +763,10 @@ private:
   /* Client hook to adjust properties of the given diagnostic that we're
      about to issue, such as its kind.  */
   void (*m_adjust_diagnostic_info)(const context &, diagnostic_info *);
+
+  /* Client hook that gives the context lines of a diagnostic to the sinks
+     that are not text sinks, or null.  */
+  context_lines_fn m_context_lines_cb;
 
   /* Owned by the context; this would be a std::unique_ptr if
      context had a proper ctor.  */
