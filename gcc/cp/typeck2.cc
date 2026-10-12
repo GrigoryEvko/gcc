@@ -34,6 +34,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "intl.h"
 #include "gcc-rich-location.h"
 #include "target.h"
+#include "plugin.h"
 
 static tree
 process_init_constructor (tree type, tree init, int nested, int flags,
@@ -967,6 +968,9 @@ store_init_value (tree decl, tree init, vec<tree, va_gc>** cleanups, int flags)
 
   current_ref_temp_count = 0;
   value = extend_ref_init_temps (decl, value, cleanups);
+  /* The initializer before the folds below, for the plugin event
+     PLUGIN_FOLDED_INITIALIZER.  */
+  tree unfolded = value;
 
   /* In C++11 constant expression is a semantic, not syntactic, property.
      In C++98, make sure that what we thought was a constant expression at
@@ -1037,6 +1041,15 @@ store_init_value (tree decl, tree init, vec<tree, va_gc>** cleanups, int flags)
       || !maybe_constexpr_fn (current_function_decl)
       || TREE_STATIC (decl))
     value = cp_fully_fold_init (value);
+
+  if (value != unfolded && !error_operand_p (value)
+      && !error_operand_p (unfolded))
+    {
+      plugin_folded_initializer_data data
+	= { PLUGIN_FOLDED_VARIABLE, decl, unfolded, value,
+	    cp_expr_loc_or_loc (unfolded, DECL_SOURCE_LOCATION (decl)) };
+      invoke_plugin_callbacks (PLUGIN_FOLDED_INITIALIZER, &data);
+    }
 
   /* Handle aggregate NSDMI in non-constant initializers, too.  */
   value = replace_placeholders (value, decl);
@@ -1687,7 +1700,16 @@ massage_init_elt (tree type, tree init, int nested, int flags,
     {
       tree t = fold_non_dependent_init (init, complain);
       if (TREE_CONSTANT (t))
-	init = t;
+	{
+	  if (t != init)
+	    {
+	      plugin_folded_initializer_data data
+		= { PLUGIN_FOLDED_ELEMENT, NULL_TREE, init, t,
+		    cp_expr_loc_or_input_loc (init) };
+	      invoke_plugin_callbacks (PLUGIN_FOLDED_INITIALIZER, &data);
+	    }
+	  init = t;
+	}
       set_target_expr_eliding (init);
     }
   return init;

@@ -107,6 +107,9 @@ set plugin_test_list [list \
 	  direct-event-plugin-test-3.C \
 	  direct-event-plugin-test-4.C \
 	  direct-event-plugin-test-5.C } \
+    { folded_initializer_plugin.cc folded-initializer-plugin-test.C } \
+    { empty_class_assignment_plugin.cc \
+	  empty-class-assignment-plugin-test.C } \
 ]
 
 foreach file [find $PLUGIN_DEFAULT_REPO *.gcm] {

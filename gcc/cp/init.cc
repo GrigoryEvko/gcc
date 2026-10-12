@@ -35,6 +35,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "asan.h"
 #include "stor-layout.h"
 #include "pointer-query.h"
+#include "plugin.h"
 
 static bool begin_init_stmts (tree *, tree *);
 static tree finish_init_stmts (bool, tree, tree);
@@ -2262,7 +2263,13 @@ expand_default_init (tree binfo, tree true_exp, tree exp, tree init, int flags,
 	{
 	  tree e = maybe_constant_init (rval, exp);
 	  if (TREE_CONSTANT (e))
-	    rval = cp_build_init_expr (exp, e);
+	    {
+	      plugin_folded_initializer_data data
+		= { PLUGIN_FOLDED_CONSTRUCTOR_CALL, exp, rval, e,
+		    cp_expr_loc_or_input_loc (rval) };
+	      invoke_plugin_callbacks (PLUGIN_FOLDED_INITIALIZER, &data);
+	      rval = cp_build_init_expr (exp, e);
+	    }
 	}
     }
 
@@ -5008,6 +5015,14 @@ build_vec_init (tree base, tree maxindex, tree init,
 	      tree e = maybe_constant_init (one_init);
 	      if (reduced_constant_expression_p (e))
 		{
+		  if (e != one_init)
+		    {
+		      plugin_folded_initializer_data data
+			= { PLUGIN_FOLDED_ARRAY_ELEMENT, NULL_TREE, one_init,
+			    e, cp_expr_loc_or_input_loc (one_init) };
+		      invoke_plugin_callbacks (PLUGIN_FOLDED_INITIALIZER,
+					       &data);
+		    }
 		  CONSTRUCTOR_APPEND_ELT (const_vec, field, e);
 		  if (do_static_init)
 		    one_init = NULL_TREE;

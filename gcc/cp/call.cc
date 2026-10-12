@@ -46,6 +46,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "tristate.h"
 #include "tree-pretty-print-markup.h"
 #include "contracts.h" // maybe_contract_wrap_call
+#include "plugin.h"
 
 /* The various kinds of conversion.  */
 
@@ -10983,6 +10984,12 @@ build_over_call (struct z_candidate *cand, int flags, tsubst_flags_t complain)
 	  to = force_lvalue (to, complain);
 	  val = build2 (COMPOUND_EXPR, type, arg, to);
 	  suppress_warning (val, OPT_Wunused);
+	  if (to != error_mark_node)
+	    {
+	      plugin_empty_class_assignment_data data
+		= { to, arg, fn, input_location };
+	      invoke_plugin_callbacks (PLUGIN_EMPTY_CLASS_ASSIGNMENT, &data);
+	    }
 	}
       else if (tree_int_cst_equal (TYPE_SIZE (type), TYPE_SIZE (as_base)))
 	{

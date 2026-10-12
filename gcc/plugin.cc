@@ -582,6 +582,8 @@ register_callback (const char *plugin_name,
       case PLUGIN_USING_FORM:
       case PLUGIN_MEMBER_ACCESS:
       case PLUGIN_REFLECTION:
+      case PLUGIN_FOLDED_INITIALIZER:
+      case PLUGIN_EMPTY_CLASS_ASSIGNMENT:
         {
           struct callback_info *new_callback;
           if (!callback)
@@ -678,6 +680,8 @@ invoke_plugin_callbacks_full (int event, void *gcc_data)
       case PLUGIN_SIZEOF_OR_ALIGNOF:
       case PLUGIN_USING_FORM:
       case PLUGIN_REFLECTION:
+      case PLUGIN_FOLDED_INITIALIZER:
+      case PLUGIN_EMPTY_CLASS_ASSIGNMENT:
         {
           /* Iterate over every callback registered with this event and
              call it.  */

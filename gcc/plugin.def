@@ -135,6 +135,18 @@ DEFEVENT (PLUGIN_MEMBER_ACCESS)
    plugin_reflection_data, declared in cp/cp-tree.h.  */
 DEFEVENT (PLUGIN_REFLECTION)
 
+/* Called by the C++ front end when it replaces an initializer with the
+   tree that a fold gives, at parse time and at the instantiation of a
+   template.  The event data is a pointer to a struct
+   plugin_folded_initializer_data, declared in cp/cp-tree.h.  */
+DEFEVENT (PLUGIN_FOLDED_INITIALIZER)
+
+/* Called by the C++ front end when it replaces a trivial assignment of an
+   empty class with its right operand, at parse time and at the
+   instantiation of a template.  The event data is a pointer to a struct
+   plugin_empty_class_assignment_data, declared in cp/cp-tree.h.  */
+DEFEVENT (PLUGIN_EMPTY_CLASS_ASSIGNMENT)
+
 /* When adding a new hard-coded plugin event, don't forget to edit in
    file plugin.cc the functions register_callback and
    invoke_plugin_callbacks_full accordingly!  */
