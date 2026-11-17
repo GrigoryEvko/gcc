@@ -6857,6 +6857,12 @@ eval_is_accessible (location_t loc, const constexpr_ctx *ctx, tree r,
     }
   if (scope == NULL_TREE)
     return boolean_true_node;
+  /* The field of a capture stays public for the language: the closure
+     object and the capture proxies name it from outside the closure, and a
+     closure with a capture can be a structural type.  Reflection treats it
+     as a member that no checked access context reaches.  */
+  if (TREE_CODE (r) == FIELD_DECL && LAMBDA_TYPE_P (c))
+    return boolean_false_node;
   if (designating_class == NULL_TREE)
     designating_class = c;
   if (TREE_CODE (scope) == NAMESPACE_DECL)
@@ -6895,7 +6901,16 @@ members_of_representable_p (tree c, tree r)
 {
   if (TREE_CODE (r) == CONST_DECL)
     return false;
-  if (LAMBDA_TYPE_P (c) && !LAMBDA_FUNCTION_P (r))
+  /* It is implementation-defined whether members of a closure type other
+     than its function call operator are members-of-eligible.  The fields of
+     the captures are, so that a check can read the state of a closure: a
+     capture by copy is a field of the type of the entity, and a capture by
+     reference a field of reference type.  eval_is_accessible refuses the
+     fields to each checked access context, so only an unchecked access
+     context shows them.  */
+  if (LAMBDA_TYPE_P (c)
+      && !LAMBDA_FUNCTION_P (r)
+      && TREE_CODE (r) != FIELD_DECL)
     return false;
   if (TYPE_P (r))
     {
