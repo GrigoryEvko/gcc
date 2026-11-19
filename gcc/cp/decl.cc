@@ -6261,6 +6261,40 @@ warn_misplaced_attr_for_class_type (location_t location,
 	    class_type, class_key_or_enum_as_string (class_type));
 }
 
+/* With -fannotations-on-definition-only, give an error at LOCATION if the
+   attribute list ATTRS of a declaration of the class or enumeration TYPE
+   holds an annotation.  The caller calls this only for a declaration that
+   is not the definition of TYPE.  Return true if it gave the error.
+
+   Without the option, an annotation on such a declaration before the
+   definition counts as an annotation of TYPE, but only in the translation
+   units that contain the declaration, so a forward declaration can change
+   what std::meta::annotations_of gives for a type defined elsewhere.  */
+
+bool
+diagnose_annotation_on_declaration (location_t location, tree attrs,
+				    tree type)
+{
+  if (!flag_annotations_on_definition_only)
+    return false;
+  for (tree attr = attrs; attr; attr = TREE_CHAIN (attr))
+    if (annotation_p (attr))
+      {
+	auto_diagnostic_group d;
+	/* %qT and not %q#T: the class-key of a new type is not known yet.  */
+	if (processing_explicit_instantiation)
+	  error_at (location, "annotation on an explicit instantiation of %qT",
+		    type);
+	else
+	  error_at (location, "annotation on a declaration of %qT that is "
+		    "not its definition", type);
+	inform (location, "%<-fannotations-on-definition-only%> accepts an "
+		"annotation of a class or enumeration only on its definition");
+	return true;
+      }
+  return false;
+}
+
 /* Returns the cv-qualifiers that apply to the type specified
    by the DECLSPECS.  */
 
@@ -6415,7 +6449,21 @@ check_tag_decl (cp_decl_specifier_seq *declspecs,
 		  "%qs cannot be used for type declarations", "consteval");
     }
 
-  if (declspecs->attributes && warn_attributes && declared_type)
+  /* A declaration with no declarator that does not define its type is not
+     the definition of that type, so -fannotations-on-definition-only refuses
+     an annotation before or after its decl-specifiers.  */
+  bool annotation_refused_p
+    = (declared_type
+       && !declspecs->type_definition_p
+       && (diagnose_annotation_on_declaration
+	     (declspecs->locations[ds_attribute], declspecs->attributes,
+	      declared_type)
+	   || diagnose_annotation_on_declaration
+		(declspecs->locations[ds_std_attribute],
+		 declspecs->std_attributes, declared_type)));
+
+  if (declspecs->attributes && warn_attributes && declared_type
+      && !annotation_refused_p)
     {
       location_t loc;
       if (!CLASS_TYPE_P (declared_type)
@@ -6447,6 +6495,7 @@ check_tag_decl (cp_decl_specifier_seq *declspecs,
 
   if (declspecs->std_attributes
       && declared_type
+      && !annotation_refused_p
       && any_nonignored_attribute_p (declspecs->std_attributes))
     {
       auto_diagnostic_group d;
@@ -18875,6 +18924,46 @@ copy_type_enum (tree dst, tree src)
     }
 }
 
+/* Give each annotation of the attribute list ATTRS of the definition of
+   ENUMTYPE to that type, and return the other attributes of ATTRS in their
+   order.  An opaque-enum-specifier completed ENUMTYPE before its definition,
+   so decl_attributes would ignore the annotations.  The annotations go to
+   the type as decl_attributes gives them to an incomplete type: each one in
+   turn, through the handler of its attribute, to the front of the list of
+   the main variant and of each other variant.  */
+
+static tree
+attach_definition_annotations (tree enumtype, tree attrs)
+{
+  gcc_checking_assert (enumtype == TYPE_MAIN_VARIANT (enumtype));
+  tree others = NULL_TREE;
+  for (tree attr = attrs; attr; attr = TREE_CHAIN (attr))
+    {
+      if (!annotation_p (attr))
+	{
+	  others = tree_cons (TREE_PURPOSE (attr), TREE_VALUE (attr), others);
+	  continue;
+	}
+      const attribute_spec *spec = lookup_attribute_spec (TREE_PURPOSE (attr));
+      tree args = TREE_VALUE (attr);
+      bool no_add_attrs = false;
+      spec->handler (&enumtype, get_attribute_name (attr), args, 0,
+		     &no_add_attrs);
+      if (no_add_attrs)
+	continue;
+      tree old_attrs = TYPE_ATTRIBUTES (enumtype);
+      tree attached = tree_cons (TREE_PURPOSE (attr), args, old_attrs);
+      for (tree variant = enumtype; variant;
+	   variant = TYPE_NEXT_VARIANT (variant))
+	if (TYPE_ATTRIBUTES (variant) == old_attrs)
+	  TYPE_ATTRIBUTES (variant) = attached;
+	else
+	  TYPE_ATTRIBUTES (variant) = tree_cons (TREE_PURPOSE (attr), args,
+						 TYPE_ATTRIBUTES (variant));
+    }
+  return nreverse (others);
+}
+
 /* Begin compiling the definition of an enumeration type.
    NAME is its name,
 
@@ -19018,6 +19107,16 @@ start_enum (tree name, tree enumtype, tree underlying_type,
     }
 
   SET_SCOPED_ENUM_P (enumtype, scoped_enum_p);
+
+  /* With -fannotations-on-definition-only, the parser refuses an annotation
+     on an opaque-enum-specifier, so each annotation here comes from the
+     definition.  An opaque-enum-specifier before it completed the type, and
+     decl_attributes ignores a type attribute of a complete type, so the
+     annotations of the definition go to the type here.  */
+  if (flag_annotations_on_definition_only
+      && COMPLETE_TYPE_P (enumtype)
+      && !processing_template_decl)
+    attributes = attach_definition_annotations (enumtype, attributes);
 
   cplus_decl_attributes (&enumtype, attributes, (int)ATTR_FLAG_TYPE_IN_PLACE);
 

@@ -1741,6 +1741,10 @@ falt-external-templates
 C++ ObjC++ WarnRemoved
 No longer supported.
 
+fannotations-on-definition-only
+C++ ObjC++ Var(flag_annotations_on_definition_only) Init(0)
+Reject an annotation on a declaration of a class or enumeration that is not its definition.
+
 fasm
 C ObjC C++ ObjC++ Var(flag_no_asm, 0)
 Recognize the \"asm\" keyword.

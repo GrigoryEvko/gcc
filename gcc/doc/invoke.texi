@@ -217,6 +217,7 @@ in the following sections.
 @gccoptlist{--compile-std-module
 -fabi-compat-version=@var{n}  -fabi-version=@var{n}
 -fno-access-control  -faligned-new=@r{[}@var{n}@r{]}
+-fannotations-on-definition-only
 -fno-assume-sane-operators-new-delete
 -fchar8_t  -fcheck-new
 -fconcepts  -fconcepts-diagnostics-depth=@var{n}
@@ -3149,6 +3150,31 @@ but few users will need to override the default of
 @code{alignof(std::max_align_t)}.
 
 This flag is enabled by default for @option{-std=c++17}.
+
+@opindex fannotations-on-definition-only
+@opindex fno-annotations-on-definition-only
+@item -fannotations-on-definition-only
+Reject an annotation on a declaration of a class, union or enumeration
+that is not its definition.  Without this option, an annotation on a
+forward declaration, on an opaque enumeration declaration, on a
+declaration of a class template or of a partial specialization, or on
+an explicit instantiation can add an annotation that
+@code{std::meta::annotations_of} then gives for the type, and it does
+so only in the translation units that contain that declaration.  With
+this option, an annotation on each declaration of a class or
+enumeration that is not its definition is an error, before and after
+the definition.  The error is not a warning, so no diagnostic pragma
+can turn it off, and @option{-fpermissive} does not change it.
+
+An annotation on the definition of a class or enumeration counts.  This
+holds also for the definition of an enumeration after an opaque
+enumeration declaration.  Without this option, that definition ignores
+each of its type attributes with a @option{-Wattributes} warning, so an
+opaque declaration in one translation unit removes the annotations of
+the type in that unit.  An annotation on a function, a variable, a data
+member, a parameter, a namespace or a type alias is not affected, so
+the option has no effect on a translation unit with no annotation of a
+class or enumeration, at each @option{-std} level.
 
 @opindex fno-assume-sane-operators-new-delete
 @opindex fassume-sane-operators-new-delete

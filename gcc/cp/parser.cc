@@ -23763,6 +23763,13 @@ cp_parser_elaborated_type_specifier (cp_parser* parser,
   if (type == error_mark_node)
     return error_mark_node;
 
+  /* An elaborated-type-specifier is never the definition of its type.  With
+     -fannotations-on-definition-only, an annotation here is an error, and
+     the other attributes of the list then have no effect.  */
+  if (attributes
+      && diagnose_annotation_on_declaration (key_loc, attributes, type))
+    attributes = NULL_TREE;
+
   /* Allow attributes on forward declarations of classes.  */
   if (attributes)
     {
@@ -24040,6 +24047,21 @@ cp_parser_enum_specifier (cp_parser* parser)
 	push_nested_namespace (nested_name_specifier);
     }
 
+  /* An opaque-enum-specifier is not the definition of its enumeration.  With
+     -fannotations-on-definition-only, its attributes do not reach start_enum
+     when they hold an annotation, and the error follows once start_enum
+     gives the type.  */
+  tree refused_attributes = NULL_TREE;
+  if (flag_annotations_on_definition_only
+      && !cp_lexer_next_token_is (parser->lexer, CPP_OPEN_BRACE))
+    for (tree attr = attributes; attr; attr = TREE_CHAIN (attr))
+      if (annotation_p (attr))
+	{
+	  refused_attributes = attributes;
+	  attributes = NULL_TREE;
+	  break;
+	}
+
   /* Issue an error message if type-definitions are forbidden here.  */
   if (!cp_parser_check_type_definition (parser))
     type = error_mark_node;
@@ -24049,6 +24071,10 @@ cp_parser_enum_specifier (cp_parser* parser)
        tag (or the 'enum' keyword, if there is no tag).  */
     type = start_enum (identifier, type, underlying_type,
 		       attributes, scoped_enum_p, &is_new_type);
+
+  if (refused_attributes && type != error_mark_node)
+    diagnose_annotation_on_declaration (type_start_token->location,
+					refused_attributes, type);
 
   /* If the next token is not '{' it is an opaque-enum-specifier or an
      elaborated-type-specifier.  */
