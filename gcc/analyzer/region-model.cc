@@ -6531,8 +6531,11 @@ region_model::pop_frame (tree result_lvalue,
   tree fndecl = m_current_frame->get_function ().decl;
   tree result = DECL_RESULT (fndecl);
   const svalue *retval = nullptr;
+  /* The type of RESULT can be a typedef of void, which is a different
+     node than void_type_node.  A function of such a type has no return
+     value, so test the type and not the node.  */
   if (result
-      && TREE_TYPE (result) != void_type_node
+      && !VOID_TYPE_P (TREE_TYPE (result))
       && eval_return_svalue)
     {
       retval = get_rvalue (result, ctxt);
